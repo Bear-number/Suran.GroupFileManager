@@ -14,7 +14,7 @@
 
 ## 安装
 
-先装依赖：`Alife.Function.FunctionCaller`。
+先装依赖：`Alife.Function.FunctionCaller`、`Suran.QChat`。
 
 装法二选一：插件市场里搜 `Suran.GroupFileManager`；或把目录放到 `Storage/Plugins/Suran.GroupFileManager/`，重启角色生效。
 
@@ -24,9 +24,8 @@
 
 | 设置项 | 键 | 说明 | 默认 |
 | --- | --- | --- | --- |
-| 运行·功能文档常驻 | `DocumentAlwaysResident` | 开：功能说明常驻系统提示词，模型随时看得到工具；关：隐式加载省 token，模型先输出入口标签再读文档。群文件操作多是主人明确要求时用，默认关 | `false` |
-| 基础·协议端地址 | `OneBotWsUrl` | 留空 = 自动跟随「QQ 聊天」插件的配置（推荐）。填了就用这里的，例如 ws://127.0.0.1:3001 | `""` |
-| 基础·访问令牌 | `OneBotToken` | 与协议端配置的 token 一致。留空 = 跟随「QQ 聊天」插件。填了地址却没填这里，协议端一开 token 就会连不上 | `""` |
+| UiTheme | `UiTheme` | 界面主题：pink = 粉色（默认），dark = 黑夜。 | `"pink"` |
+| 运行·功能文档常驻 | `DocumentAlwaysResident` | 开：功能说明常驻系统提示词，模型随时看得到工具；关：隐式加载省 token，模型先输出入口标签再读文档。群文件操作多是用户明确要求时用，默认关 | `false` |
 | 基础·列表最大条数 | `MaxFilesList` | 列出/搜索文件时最多显示的条目数量 | `20` |
 | 基础·调试模式 | `DebugMode` | 开启后日志输出API调用、搜索、缓存等详细过程 | `false` |
 | 基础·协议端类型 | `ApiProvider` | 协议端类型，auto 自动探测，也可指定 napcat / llonebot / snowluma。 | `"auto"` |
