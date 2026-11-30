@@ -45,6 +45,7 @@
 | 权限·禁用移动文件的群 | `DisabledMoveFile` | 群号英文逗号分隔，填 all 全局禁用，留空不限制 | `""` |
 | 权限·禁用重命名文件的群 | `DisabledRenameFile` | 群号英文逗号分隔，填 all 全局禁用，留空不限制 | `""` |
 | 权限·禁用重命名文件夹的群 | `DisabledRenameFolder` | 群号英文逗号分隔，填 all 全局禁用，留空不限制 | `""` |
+| 权限·禁用转存永久文件的群 | `DisabledTransFile` | 群号英文逗号分隔，填 all 全局禁用，留空不限制 | `""` |
 | 权限·禁用下载文件的群 | `DisabledDownloadFile` | 群号英文逗号分隔，填 all 全局禁用，留空不限制 | `""` |
 | 权限·禁用查看列表的群 | `DisabledListFiles` | 群号英文逗号分隔，填 all 全局禁用；同时控制搜索功能 | `""` |
 | 权限·禁用上传的群 | `DisabledUploadFile` | 群号英文逗号分隔，填 all 全局禁用，留空不限制 | `""` |
