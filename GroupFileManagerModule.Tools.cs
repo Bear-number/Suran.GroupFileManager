@@ -734,6 +734,66 @@ public partial class GroupFileManagerModule
         }
     }
 
+    [XmlFunction(FunctionMode.OneShot)]
+    [Description("查群文件空间：文件数/上限、已用空间/总空间。上传大文件前先看够不够")]
+    public async Task GetGroupFileSystemInfo(
+        [Description("QQ群号")] long groupId)
+    {
+        if (CheckFeaturePermission(groupId, "list_files") == false)
+        {
+            return;
+        }
+        try
+        {
+            JsonObject parameters = new() { ["group_id"] = groupId };
+            string response = await CallActionAsync("get_group_file_system_info", parameters);
+            JsonElement data = ParseActionResponse(response, "获取群文件空间");
+            interactor.Poke("💾 群 " + groupId + " 的文件空间："
+                + "\n- 文件数：" + GetNumericField(data, "file_count") + "/" + GetNumericField(data, "limit_count")
+                + "\n- 已用空间：" + FormatFileSize(GetNumericField(data, "used_space"))
+                + "\n- 总空间：" + FormatFileSize(GetNumericField(data, "total_space")));
+        }
+        catch (Exception operationError)
+        {
+            interactor.Poke("❌ 获取群文件空间失败: " + operationError.Message);
+        }
+    }
+
+    [XmlFunction(FunctionMode.OneShot)]
+    [Description("把群里的临时文件转成永久文件。fileId 来自列表/搜索结果；只支持 NapCat、SnowLuma")]
+    public async Task TransGroupFile(
+        [Description("QQ群号")] long groupId,
+        [Description("文件ID（来自列表/搜索结果）")] string fileId,
+        [Description("文件名，仅用于回执提示")] string fileName = null)
+    {
+        if (CheckFeaturePermission(groupId, "trans_file") == false)
+        {
+            return;
+        }
+        string trimmedId = (fileId ?? "").Trim();
+        if (trimmedId.Length == 0)
+        {
+            interactor.Poke("❌ 请提供文件ID（来自列表或搜索结果）");
+            return;
+        }
+        try
+        {
+            JsonObject parameters = new()
+            {
+                ["group_id"] = groupId,
+                ["file_id"] = trimmedId
+            };
+            string response = await CallActionAsync("trans_group_file", parameters);
+            ParseActionResponse(response, "转存永久文件");
+            string display = (fileName ?? "").Trim();
+            interactor.Poke("✅ 已把 " + (display.Length > 0 ? display : trimmedId) + " 转为永久文件");
+        }
+        catch (Exception operationError)
+        {
+            interactor.Poke("❌ 转存失败: " + operationError.Message);
+        }
+    }
+
     static string FormatFileSize(long sizeBytes)
     {
         if (sizeBytes < 1024)

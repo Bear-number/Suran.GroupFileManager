@@ -109,6 +109,10 @@ public class GroupFileManagerConfig
     [Description("群号英文逗号分隔，填 all 全局禁用，留空不限制")]
     public string DisabledRenameFolder { get; set; } = "";
 
+    [DisplayName("权限·禁用转存永久文件的群")]
+    [Description("群号英文逗号分隔，填 all 全局禁用，留空不限制")]
+    public string DisabledTransFile { get; set; } = "";
+
     [DisplayName("权限·禁用下载文件的群")]
     [Description("群号英文逗号分隔，填 all 全局禁用，留空不限制")]
     public string DisabledDownloadFile { get; set; } = "";
@@ -214,8 +218,8 @@ public partial class GroupFileManagerModule(
     {
         XmlHandler handler = new(this)
         {
-            Description = "翻群文件时用：看列表、搜索、重命名、建删文件夹、删除移动文件、异步下载。",
-            Explanation = "删除与移动等写操作需要Bot是群管理员。搜索结果带 file_id，可直接用于删除/移动/重命名。按文件名操作时同名文件多处存在会被拒绝并列出位置，防止误删。"
+            Description = "翻群文件时用：看列表、搜索、重命名、建删文件夹、删除移动文件、查群文件空间、临时文件转永久、异步下载。",
+            Explanation = "删除与移动等写操作需要Bot是群管理员。搜索结果带 file_id，可直接用于删除/移动/重命名。按文件名操作时同名文件多处存在会被拒绝并列出位置，防止误删。转永久文件只支持 NapCat、SnowLuma。"
         };
         functionCaller.RegisterHandler(handler,
             (Configuration?.DocumentAlwaysResident ?? false) ? DocumentMode.Explicit : DocumentMode.Implicit,
@@ -368,6 +372,7 @@ public partial class GroupFileManagerModule(
             "list_files" => Configuration.DisabledListFiles,
             "rename_file" => Configuration.DisabledRenameFile,
             "rename_folder" => Configuration.DisabledRenameFolder,
+            "trans_file" => Configuration.DisabledTransFile,
             _ => ""
         };
         List<string> disabledList = SplitList(disabledRaw);
