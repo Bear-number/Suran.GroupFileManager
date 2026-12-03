@@ -198,7 +198,8 @@ public partial class GroupFileManagerModule(
     static readonly HttpClient sharedDownloadClient = new() { Timeout = TimeSpan.FromMinutes(10) };
 
     // ---- 文件夹内容缓存（5秒有效）与下载任务 ----
-    readonly Dictionary<string, (DateTime CachedTime, List<JsonElement> Files)> folderCache = new();
+    readonly Dictionary<string, (DateTime CachedTime, List<JsonElement> Files, List<JsonElement> Folders)> folderCache = new();
+    const int MaxCachedFolders = 200;
     readonly ConcurrentDictionary<string, DownloadTaskRecord> pendingDownloadTasks = new();
     string downloadDirectory = "";
     List<string> allowedExtensions = new();
@@ -454,16 +455,16 @@ public partial class GroupFileManagerModule(
         return trimmed.Length > 0 ? trimmed : "/";
     }
 
-    // 获取文件夹内的文件，带5秒缓存与重试
-    async Task<List<JsonElement>> GetFolderFilesAsync(long groupId, string folderId, int retryCount = 2, int? fileCount = null)
+    // 获取文件夹内的文件与子文件夹，带5秒缓存与重试
+    async Task<(List<JsonElement> Files, List<JsonElement> Folders)> GetFolderEntriesAsync(long groupId, string folderId, int retryCount = 2, int? fileCount = null)
     {
         string cleanFolderId = NormalizeFolderParam(folderId);
         string cacheKey = groupId + "_" + cleanFolderId + "_" + (fileCount.HasValue ? fileCount.Value.ToString() : "default");
-        if (folderCache.TryGetValue(cacheKey, out (DateTime CachedTime, List<JsonElement> Files) cached)
+        if (folderCache.TryGetValue(cacheKey, out (DateTime CachedTime, List<JsonElement> Files, List<JsonElement> Folders) cached)
             && (DateTime.Now - cached.CachedTime).TotalSeconds < 5)
         {
-            LogDebug("使用缓存: 文件夹 " + folderId + " 内有 " + cached.Files.Count + " 个文件");
-            return cached.Files;
+            LogDebug("使用缓存: 文件夹 " + folderId + " 内有 " + cached.Files.Count + " 个文件, " + cached.Folders.Count + " 个子文件夹");
+            return (cached.Files, cached.Folders);
         }
 
         for (int attempt = 0; attempt <= retryCount; attempt++)
@@ -482,17 +483,31 @@ public partial class GroupFileManagerModule(
                 string response = await CallActionAsync("get_group_files_by_folder", parameters);
                 JsonElement data = ParseActionResponse(response, "获取文件夹内容");
                 List<JsonElement> files = new();
-                if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("files", out JsonElement filesElement))
+                List<JsonElement> folders = new();
+                if (data.ValueKind == JsonValueKind.Object)
                 {
-                    files = filesElement.EnumerateArray().Select(item => item.Clone()).ToList();
+                    if (data.TryGetProperty("files", out JsonElement filesElement) && filesElement.ValueKind == JsonValueKind.Array)
+                    {
+                        files = filesElement.EnumerateArray().Select(item => item.Clone()).ToList();
+                    }
+                    // 子文件夹在 folders 里，NapCat 与 LLOneBot 都给；某端不给就是空，不影响文件列表
+                    if (data.TryGetProperty("folders", out JsonElement foldersElement) && foldersElement.ValueKind == JsonValueKind.Array)
+                    {
+                        folders = foldersElement.EnumerateArray().Select(item => item.Clone()).ToList();
+                    }
                 }
                 else if (data.ValueKind == JsonValueKind.Array)
                 {
                     files = data.EnumerateArray().Select(item => item.Clone()).ToList();
                 }
-                folderCache[cacheKey] = (DateTime.Now, files);
-                LogDebug("文件夹 " + folderId + " 内有 " + files.Count + " 个文件");
-                return files;
+                // 递归遍历会存下几百个文件夹，超量就整表清掉，避免无界增长
+                if (folderCache.Count >= MaxCachedFolders)
+                {
+                    folderCache.Clear();
+                }
+                folderCache[cacheKey] = (DateTime.Now, files, folders);
+                LogDebug("文件夹 " + folderId + " 内有 " + files.Count + " 个文件, " + folders.Count + " 个子文件夹");
+                return (files, folders);
             }
             catch (Exception folderError)
             {
@@ -503,7 +518,7 @@ public partial class GroupFileManagerModule(
                 }
             }
         }
-        return new List<JsonElement>();
+        return (new List<JsonElement>(), new List<JsonElement>());
     }
 
     void ClearCache(long groupId)
@@ -604,40 +619,16 @@ public partial class GroupFileManagerModule(
         return entry;
     }
 
-    // 查找群内所有与文件名完全一致的文件（根目录+一级文件夹），用于删除/重命名的同名歧义校验
+    // 查找群内所有与文件名完全一致的文件（含各层子文件夹），用于删除/重命名的同名歧义校验
     async Task<List<FileEntry>> FindFileMatchesAllAsync(long groupId, string fileName)
     {
-        List<FileEntry> matches = new();
-        (List<JsonElement> Files, List<JsonElement> Folders) root = await GetRootEntriesAsync(groupId);
-        foreach (JsonElement file in root.Files)
-        {
-            if (GetEntryName(file) == fileName)
-            {
-                matches.Add(ToFileEntry(file, "根目录", "/"));
-            }
-        }
-        foreach (JsonElement folder in root.Folders)
-        {
-            string folderId = GetEntryFolderId(folder);
-            if (folderId.Length == 0)
-            {
-                continue;
-            }
-            string folderName = GetEntryName(folder, folderId);
-            List<JsonElement> folderFiles = await GetFolderFilesAsync(groupId, folderId);
-            foreach (JsonElement file in folderFiles)
-            {
-                if (GetEntryName(file) == fileName)
-                {
-                    matches.Add(ToFileEntry(file, folderName, folderId));
-                }
-            }
-        }
+        (List<FileEntry> Files, string Scope) collected = await CollectGroupFilesAsync(groupId, null);
+        List<FileEntry> matches = collected.Files.Where(file => file.FileName == fileName).ToList();
         LogDebug("精确查找「" + fileName + "」: 命中 " + matches.Count + " 处");
         return matches;
     }
 
-    // 收集群文件并附带位置信息：folderId为null=根目录+全部一级文件夹；"/"=仅根目录；其他=该文件夹
+    // 收集群文件并附带位置信息：folderId为null=根目录及所有层级；"/"=仅根目录；其他=该文件夹及子文件夹
     async Task<(List<FileEntry> Files, string Scope)> CollectGroupFilesAsync(long groupId, string folderId)
     {
         // 必须逐个顺序请求：NapCat/LLOneBot 对群文件接口的瞬时并发请求会失败/限流
@@ -653,41 +644,84 @@ public partial class GroupFileManagerModule(
         if (string.IsNullOrEmpty(folderId) == false)
         {
             string folderName = await GetFolderNameByIdAsync(groupId, folderId);
-            string scope = folderName.Length > 0 ? folderName : folderId;
-            List<JsonElement> scopedFiles = await GetFolderFilesAsync(groupId, folderId, fileCount: SearchFileCount);
-            List<FileEntry> scopedEntries = scopedFiles
-                .Select(file => ToFileEntry(file, scope, folderId))
-                .ToList();
-            return (scopedEntries, "文件夹「" + scope + "」");
+            string folderRoot = folderName.Length > 0 ? folderName : folderId;
+            CollectState scoped = new();
+            await CollectFolderAsync(groupId, folderId, folderRoot, 0, new HashSet<string>(StringComparer.Ordinal), scoped);
+            return (scoped.Files, "文件夹「" + folderRoot + "」" + scoped.TruncateNote());
         }
 
-        (List<JsonElement> Files, List<JsonElement> Folders) root = await GetRootEntriesAsync(groupId, SearchFileCount);
-        List<FileEntry> collected = root.Files
-            .Select(file => ToFileEntry(file, "根目录", "/"))
-            .ToList();
-        int folderIndex = 0;
-        foreach (JsonElement folder in root.Folders)
+        CollectState all = new();
+        await CollectFolderAsync(groupId, "/", "", 0, new HashSet<string>(StringComparer.Ordinal), all);
+        return (all.Files, "根目录及全部文件夹" + all.TruncateNote());
+    }
+
+    // 逐个文件夹顺序往下走，路径按层级拼；层数、文件夹数、文件数到上限就停
+    async Task CollectFolderAsync(long groupId, string folderId, string folderPath, int depth, HashSet<string> visited, CollectState state)
+    {
+        if (state.Truncated)
         {
-            folderIndex++;
-            string currentFolderId = GetEntryFolderId(folder);
-            if (currentFolderId.Length == 0)
+            return;
+        }
+        if (folderId != "/" && visited.Add(folderId) == false)
+        {
+            return;
+        }
+        (List<JsonElement> files, List<JsonElement> folders) = folderId == "/"
+            ? await GetRootEntriesAsync(groupId, SearchFileCount)
+            : await GetFolderEntriesAsync(groupId, folderId, fileCount: SearchFileCount);
+
+        string location = folderPath.Length > 0 ? folderPath : "根目录";
+        foreach (JsonElement file in files)
+        {
+            if (state.Files.Count >= MaxStatFiles)
             {
-                LogDebug("跳过第 " + folderIndex + " 个文件夹：未能解析文件夹ID");
+                state.Truncated = true;
+                return;
+            }
+            state.Files.Add(ToFileEntry(file, location, folderId));
+        }
+
+        if (depth >= MaxStatDepth)
+        {
+            if (folders.Count > 0)
+            {
+                state.Truncated = true;
+            }
+            return;
+        }
+
+        foreach (JsonElement folder in folders)
+        {
+            if (state.FolderCount >= MaxStatFolders)
+            {
+                state.Truncated = true;
+                return;
+            }
+            string childFolderId = GetEntryFolderId(folder);
+            if (childFolderId.Length == 0)
+            {
                 continue;
             }
-            string currentFolderName = GetEntryName(folder, currentFolderId);
-            List<JsonElement> folderFiles = await GetFolderFilesAsync(groupId, currentFolderId, fileCount: SearchFileCount);
-            if (folderFiles.Count == 0 && GetNumericField(folder, "total_file_count") > 0)
+            state.FolderCount++;
+            string childName = GetEntryName(folder, childFolderId);
+            string childPath = folderPath.Length > 0 ? folderPath + "/" + childName : childName;
+            await CollectFolderAsync(groupId, childFolderId, childPath, depth + 1, visited, state);
+            if (state.Truncated)
             {
-                // 文件夹声称有文件却拉取为空，通常是请求失败/被限流而非真空文件夹
-                logger.LogError("文件夹 {Name}（ID: {Id}）应有 {Count} 个文件，但拉取结果为空，可能被限流",
-                    currentFolderName, currentFolderId, GetNumericField(folder, "total_file_count"));
+                return;
             }
-            collected.AddRange(folderFiles.Select(file => ToFileEntry(file, currentFolderName, currentFolderId)));
-            LogDebug("遍历文件夹 " + folderIndex + "/" + root.Folders.Count + "：" + currentFolderName + " -> " + folderFiles.Count + " 个文件");
         }
-        LogDebug("全量收集完成：共 " + collected.Count + " 个文件");
-        return (collected, "根目录及全部文件夹");
+        LogDebug("收集 '" + location + "'：" + files.Count + " 个文件, " + folders.Count + " 个子文件夹");
+    }
+
+    sealed class CollectState
+    {
+        public List<FileEntry> Files { get; } = new();
+        public int FolderCount { get; set; }
+        public bool Truncated { get; set; }
+
+        public string TruncateNote()
+            => Truncated ? "（层级过多，只扫了前 " + MaxStatDepth + " 层 / " + MaxStatFolders + " 个文件夹）" : "";
     }
 
     // 按文件名关键词模糊匹配并排序：完全相同优先，其次关键词出现位置，再次字典序

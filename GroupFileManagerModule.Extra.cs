@@ -381,45 +381,6 @@ public partial class GroupFileManagerModule
         public bool PerFolderLimitHit { get; set; }
     }
 
-    // 与 GetFolderFilesAsync 的区别：同时返回子文件夹，供递归统计与目录树使用（不走5秒缓存）
-    async Task<(List<JsonElement> Files, List<JsonElement> Folders)> GetRawFolderEntriesAsync(long groupId, string folderId)
-    {
-        try
-        {
-            JsonObject parameters = new()
-            {
-                ["group_id"] = groupId,
-                ["folder_id"] = NormalizeFolderParam(folderId),
-                ["file_count"] = SearchFileCount
-            };
-            string response = await CallActionAsync("get_group_files_by_folder", parameters);
-            JsonElement data = ParseActionResponse(response, "获取文件夹内容");
-            List<JsonElement> files = new();
-            List<JsonElement> folders = new();
-            if (data.ValueKind == JsonValueKind.Object)
-            {
-                if (data.TryGetProperty("files", out JsonElement filesElement) && filesElement.ValueKind == JsonValueKind.Array)
-                {
-                    files = filesElement.EnumerateArray().Select(item => item.Clone()).ToList();
-                }
-                if (data.TryGetProperty("folders", out JsonElement foldersElement) && foldersElement.ValueKind == JsonValueKind.Array)
-                {
-                    folders = foldersElement.EnumerateArray().Select(item => item.Clone()).ToList();
-                }
-            }
-            else if (data.ValueKind == JsonValueKind.Array)
-            {
-                files = data.EnumerateArray().Select(item => item.Clone()).ToList();
-            }
-            return (files, folders);
-        }
-        catch (Exception scanError)
-        {
-            logger.LogError("遍历文件夹失败（{FolderId}）：{Message}", folderId, scanError.Message);
-            return (new List<JsonElement>(), new List<JsonElement>());
-        }
-    }
-
     async Task ScanFolderAsync(long groupId, string folderId, string folderPath, int depth, GroupScanState state)
     {
         if (state.Truncated)
@@ -435,7 +396,7 @@ public partial class GroupFileManagerModule
         // 根目录用 get_group_root_files（三端都稳），子目录才用 get_group_files_by_folder
         (List<JsonElement> files, List<JsonElement> folders) = folderId == "/"
             ? await GetRootEntriesAsync(groupId, SearchFileCount)
-            : await GetRawFolderEntriesAsync(groupId, folderId);
+            : await GetFolderEntriesAsync(groupId, folderId, fileCount: SearchFileCount);
         if (files.Count >= SearchFileCount)
         {
             // 单文件夹一次最多取 200 条，超过就看不全了
@@ -564,7 +525,7 @@ public partial class GroupFileManagerModule
         }
         (List<JsonElement> files, List<JsonElement> folders) = folderId == "/"
             ? await GetRootEntriesAsync(groupId, SearchFileCount)
-            : await GetRawFolderEntriesAsync(groupId, folderId);
+            : await GetFolderEntriesAsync(groupId, folderId, fileCount: SearchFileCount);
         string indent = new string(' ', depth * 2);
         foreach (JsonElement file in files)
         {

@@ -34,11 +34,12 @@ public partial class GroupFileManagerModule
             return;
         }
         (List<JsonElement> Files, List<JsonElement> Folders) root = await GetRootEntriesAsync(groupId);
-        interactor.Poke(FormatFileList(root.Files, root.Folders, Configuration.MaxFilesList));
+        string rootListing = FormatFileList(root.Files, root.Folders, Configuration.MaxFilesList);
+        interactor.Poke(rootListing.Length > 0 ? rootListing : "📂 群文件根目录是空的");
     }
 
     [XmlFunction(FunctionMode.OneShot)]
-    [Description("查看QQ群指定文件夹内的文件列表，folderId与folderName二选一")]
+    [Description("查看QQ群指定文件夹内的文件与子文件夹列表，folderId与folderName二选一")]
     public async Task ListFolderFiles(
         [Description("QQ群号")] long groupId,
         [Description("文件夹ID")] string folderId = null,
@@ -54,27 +55,20 @@ public partial class GroupFileManagerModule
             interactor.Poke("❌ 请提供文件夹ID或文件夹名称（未找到同名文件夹）");
             return;
         }
-        List<JsonElement> files = await GetFolderFilesAsync(groupId, resolvedFolderId);
-        if (files.Count == 0)
+        (List<JsonElement> files, List<JsonElement> folders) = await GetFolderEntriesAsync(groupId, resolvedFolderId);
+        string listing = FormatFileList(files, folders, Configuration.MaxFilesList);
+        if (listing.Length == 0)
         {
-            interactor.Poke("📂 文件夹内没有文件");
+            interactor.Poke("📂 文件夹是空的（没有文件也没有子文件夹）");
             return;
         }
-        StringBuilder builder = new();
-        builder.Append("📂 文件夹内的文件（").Append(files.Count).Append("个）：\n");
-        int index = 0;
-        foreach (JsonElement file in files.Take(Configuration.MaxFilesList))
-        {
-            index++;
-            builder.Append('\n').Append(index).Append(". ").Append(GetEntryName(file, "未知文件"))
-                .Append("\n   💾 ").Append(FormatFileSize(GetNumericField(file, "file_size")))
-                .Append(" | 👤 ").AppendLine(GetStringField(file, "uploader_name").Length > 0 ? GetStringField(file, "uploader_name") : "未知用户");
-        }
-        interactor.Poke(builder.ToString());
+        interactor.Poke(folders.Count > 0
+            ? listing + "\n\n子文件夹用 ListFolderFiles 带上它的 ID 继续往下翻"
+            : listing);
     }
 
     [XmlFunction(FunctionMode.OneShot)]
-    [Description("按文件名关键词搜索QQ群文件（不区分大小写模糊匹配）。默认搜索根目录及所有文件夹，folderId或folderName可限定范围（folderName填'根目录'仅搜根目录）。结果带file_id可直接删除/移动")]
+    [Description("按文件名关键词搜索QQ群文件（不区分大小写模糊匹配）。默认递归搜索根目录及所有层级子文件夹，folderId或folderName可限定范围（folderName填'根目录'仅搜根目录）。结果带位置与file_id，可直接删除/移动")]
     public async Task SearchGroupFiles(
         [Description("QQ群号")] long groupId,
         [Description("文件名关键词，支持部分匹配")] string keyword,
@@ -166,10 +160,11 @@ public partial class GroupFileManagerModule
             interactor.Poke("❌ 请提供文件夹名称或文件夹ID（未找到同名文件夹）");
             return;
         }
-        List<JsonElement> remainingFiles = await GetFolderFilesAsync(groupId, resolvedFolderId);
-        if (remainingFiles.Count > 0)
+        (List<JsonElement> remainingFiles, List<JsonElement> remainingFolders) = await GetFolderEntriesAsync(groupId, resolvedFolderId);
+        if (remainingFiles.Count > 0 || remainingFolders.Count > 0)
         {
-            interactor.Poke("❌ 文件夹不为空，请先删除文件夹内的 " + remainingFiles.Count + " 个文件");
+            interactor.Poke("❌ 文件夹不为空，里面还有 " + remainingFolders.Count + " 个子文件夹、"
+                + remainingFiles.Count + " 个文件，请先清空");
             return;
         }
         JsonObject parameters = new()
@@ -680,7 +675,7 @@ public partial class GroupFileManagerModule
                     + "\n   💾 " + FormatFileSize(GetNumericField(file, "file_size")) + " | 👤 " + uploader);
             }
         }
-        return parts.Count > 0 ? string.Join("\n", parts) : "当前群文件列表为空";
+        return string.Join("\n", parts);
     }
 
     string FormatSearchResults(string keyword, string scope, List<FileEntry> matchedFiles, int maxItems)
