@@ -16,8 +16,6 @@ using Alife.Foundation;
 using Alife.Function.FunctionCaller;
 using Alife.Framework;
 using Microsoft.Extensions.Logging;
-using Suran.QChat;
-
 namespace Suran.GroupFileManager;
 
 public class GroupFileManagerConfig
@@ -133,53 +131,59 @@ public class GroupFileManagerConfig
 public partial class GroupFileManagerModule(
     XmlFunctionCaller functionCaller,
     ILogger<GroupFileManagerModule> logger,
-    Interactor<GroupFileManagerModule> interactor,
-    QChatService? qchatService = null
+    Interactor<GroupFileManagerModule> interactor
 ) : ChatBehaviour, IConfigurable<GroupFileManagerConfig>
 {
     public GroupFileManagerConfig Configuration { get; set; } = null!;
 
     /// <summary>
-    /// 只读 QQ聊天增强 的配置取第一个账号地址，用于日志说明共用哪条连接；连接本身由 QChat 建立。
+    /// 只读 QQ 聊天插件的配置取第一个账号地址，用于日志说明共用哪条连接；连接本身由 QQ 聊天插件建立。
     /// </summary>
     (string Url, string Token) ResolveOneBot()
     {
-        string[] candidates =
+        string[] fileNames =
         [
-            Path.Combine(AlifePath.StorageFolderPath, Character.StorageKey,
-                "Configuration", "Suran.QChat.QChatService.json"),
-            Path.Combine(AlifePath.StorageFolderPath,
-                "Configuration", "Suran.QChat.QChatService.json"),
+            "Suran.QChat.QChatService.json",
+            "Alife.Function.QChat.QChatService.json",
         ];
 
-        foreach (string path in candidates)
+        foreach (string fileName in fileNames)
         {
-            try
-            {
-                if (!File.Exists(path))
-                    continue;
+            string[] candidates =
+            [
+                Path.Combine(AlifePath.StorageFolderPath, Character.StorageKey, "Configuration", fileName),
+                Path.Combine(AlifePath.StorageFolderPath, "Configuration", fileName),
+            ];
 
-                using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
-                JsonElement root = document.RootElement;
-                JsonElement first = default;
-                if (root.TryGetProperty("Accounts", out JsonElement accounts)
-                    && accounts.ValueKind == JsonValueKind.Array && accounts.GetArrayLength() > 0)
-                {
-                    first = accounts[0];
-                }
-                string url = ReadText(first, "Url");
-                string token = ReadText(first, "Token");
-                if (url.Length == 0)
-                {
-                    url = ReadText(root, "Url");
-                    token = ReadText(root, "Token");
-                }
-                if (url.Length > 0)
-                    return (url, token);
-            }
-            catch (Exception)
+            foreach (string path in candidates)
             {
-                // 读不到只影响日志显示，不影响连接
+                try
+                {
+                    if (!File.Exists(path))
+                        continue;
+
+                    using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+                    JsonElement root = document.RootElement;
+                    JsonElement first = default;
+                    if (root.TryGetProperty("Accounts", out JsonElement accounts)
+                        && accounts.ValueKind == JsonValueKind.Array && accounts.GetArrayLength() > 0)
+                    {
+                        first = accounts[0];
+                    }
+                    string url = ReadText(first, "Url");
+                    string token = ReadText(first, "Token");
+                    if (url.Length == 0)
+                    {
+                        url = ReadText(root, "Url");
+                        token = ReadText(root, "Token");
+                    }
+                    if (url.Length > 0)
+                        return (url, token);
+                }
+                catch (Exception)
+                {
+                    // 读不到只影响日志显示，不影响连接
+                }
             }
         }
 
@@ -194,7 +198,7 @@ public partial class GroupFileManagerModule(
     // 单次向协议端拉取的文件数量（get_group_*files 的 file_count 参数）
     const int SearchFileCount = 200;
 
-    // ---- 连接层：连接与 echo 配对都交给 QQ聊天增强 ----
+    // ---- 连接层：连接与 echo 配对都交给 QQ 聊天插件 ----
     static readonly HttpClient sharedDownloadClient = new() { Timeout = TimeSpan.FromMinutes(10) };
 
     // ---- 文件夹内容缓存（5秒有效）与下载任务 ----
@@ -264,10 +268,10 @@ public partial class GroupFileManagerModule(
         {
             logger.LogInformation("[文件管家] 白名单模式，允许的群: {Groups}", Configuration.EnabledGroups);
         }
-        if (qchatService?.PrimaryClient == null)
-            logger.LogWarning("[文件管家] 没拿到 QQ聊天增强 的连接：启用 Suran.QChat 并配好账号后重载角色");
+        if (QChatBridge.FindClient(ChatActivity) == null)
+            logger.LogWarning("[文件管家] 没拿到 QQ 聊天连接：启用 Suran.QChat 或 Alife.Function.QChat 并配好账号后重载角色");
         else
-            LogDebug("共用 QQ聊天增强 的连接：" + ResolveOneBot().Url);
+            LogDebug("共用 QQ 聊天连接：" + ResolveOneBot().Url);
         StartProviderCheck();
         return Task.CompletedTask;
     }
@@ -280,15 +284,15 @@ public partial class GroupFileManagerModule(
     }
 
     // ============================================================
-    // OneBot 动作：连接与 echo 配对交给 QQ聊天增强
+    // OneBot 动作：连接与 echo 配对交给 QQ 聊天插件
     // ============================================================
 
     async Task<string> CallActionAsync(string action, JsonObject parameters)
     {
-        OneBotClient? client = qchatService?.PrimaryClient;
+        object? client = QChatBridge.FindClient(ChatActivity);
         if (client == null)
-            throw new Exception("QQ聊天增强 的连接不可用，请启用 Suran.QChat 并重载角色");
-        return await client.CallActionRawAsync(action, parameters.DeepClone());
+            throw new Exception("QQ 聊天连接不可用，请启用 Suran.QChat 或 Alife.Function.QChat 并重载角色");
+        return await QChatBridge.CallRawAsync(client, action, parameters);
     }
 
     // 解析动作响应：失败抛出带协议端信息的异常
