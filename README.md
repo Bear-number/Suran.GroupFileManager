@@ -14,6 +14,6 @@
 
 ## 安装
 
-先装依赖：`Alife.Function.FunctionCaller`、`Suran.QChat`。
+先装依赖：`Alife.Function.FunctionCaller`。
 
 装法二选一：插件市场里搜 `Suran.GroupFileManager`；或把目录放到 `Storage/Plugins/Suran.GroupFileManager/`，重启角色生效。
