@@ -131,10 +131,66 @@ public class GroupFileManagerConfig
 public partial class GroupFileManagerModule(
     XmlFunctionCaller functionCaller,
     ILogger<GroupFileManagerModule> logger,
-    Interactor<GroupFileManagerModule> interactor
-) : ChatBehaviour, IConfigurable<GroupFileManagerConfig>
+    Interactor<GroupFileManagerModule> interactor,
+    ConfigurationSystem configurationSystem) : ChatBehaviour, IConfigurable<GroupFileManagerConfig>
 {
-    public GroupFileManagerConfig Configuration { get; set; } = null!;
+    GroupFileManagerConfig configuration = null!;
+    public GroupFileManagerConfig Configuration
+    {
+        get => configuration;
+        set
+        {
+            configuration = value;
+            ApplyDocumentMode();
+            if (started)
+                ApplyRuntimeConfig();
+        }
+    }
+
+    bool started;
+    XmlHandler? handler;
+    bool handlerResident;
+
+    /// <summary>设置页保存后切换文档注入方式（常驻 / 隐式），不用重载插件。</summary>
+    void ApplyDocumentMode()
+    {
+        if (handler == null)
+            return;
+        bool resident = configuration?.DocumentAlwaysResident ?? false;
+        if (resident == handlerResident)
+            return;
+        handlerResident = resident;
+        functionCaller.UnregisterHandler(handler);
+        if (resident)
+        {
+            functionCaller.RegisterHandler(handler, DocumentMode.Explicit, cancellationToken: DestroyCancellationToken);
+        }
+        else
+        {
+            var all = functionCaller.HandlerTable.GetAllHandlers();
+            for (int i = all.Count - 1; i >= 0; i--)
+            {
+                if (all[i].Name == handler.Name + "_Trigger")
+                    functionCaller.HandlerTable.Unregister(all[i]);
+            }
+            functionCaller.RegisterHandler(handler, DocumentMode.Implicit, cancellationToken: DestroyCancellationToken);
+        }
+    }
+
+    /// <summary>保存配置（设置页「保存并生效」）。</summary>
+    public void ApplyConfigAndSave(GroupFileManagerConfig config)
+    {
+        if (config != null)
+            Configuration = config;
+        try
+        {
+            configurationSystem.SetConfiguration(typeof(GroupFileManagerModule), Configuration, Character?.StorageKey ?? "");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "配置保存失败");
+        }
+    }
 
     /// <summary>
     /// 只读 QQ 聊天插件的配置取第一个账号地址，用于日志说明共用哪条连接；连接本身由 QQ 聊天插件建立。
@@ -221,7 +277,7 @@ public partial class GroupFileManagerModule(
 
     protected override Task OnAwake()
     {
-        XmlHandler handler = new(this)
+        handler = new(this)
         {
             Description = "翻群文件时用：看列表、搜索、重命名、建删文件夹、删除移动文件、查群文件空间、临时文件转永久、异步下载。",
             Explanation = "删除与移动等写操作需要Bot是群管理员。搜索结果带 file_id，可直接用于删除/移动/重命名。按文件名操作时同名文件多处存在会被拒绝并列出位置，防止误删。转永久文件只支持 NapCat、SnowLuma。"
@@ -229,10 +285,34 @@ public partial class GroupFileManagerModule(
         functionCaller.RegisterHandler(handler,
             (Configuration?.DocumentAlwaysResident ?? false) ? DocumentMode.Explicit : DocumentMode.Implicit,
             cancellationToken: DestroyCancellationToken);
+        handlerResident = Configuration?.DocumentAlwaysResident ?? false;
         return Task.CompletedTask;
     }
 
     protected override Task OnStart()
+    {
+        ApplyRuntimeConfig();
+        started = true;
+
+        if (Configuration.DebugMode)
+        {
+            logger.LogInformation("[文件管家] 🔧 调试模式已开启，将显示详细日志");
+        }
+        LogDebug("下载目录: " + downloadDirectory);
+        if (Configuration.PermissionMode == "allow_list")
+        {
+            logger.LogInformation("[文件管家] 白名单模式，允许的群: {Groups}", Configuration.EnabledGroups);
+        }
+        if (QChatBridge.FindClient(ChatActivity) == null)
+            logger.LogWarning("[文件管家] 没拿到 QQ 聊天连接：启用 Suran.QChat 或 Alife.Function.QChat 并配好账号后重载角色");
+        else
+            LogDebug("共用 QQ 聊天连接：" + ResolveOneBot().Url);
+        StartProviderCheck();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>把协议端、下载目录、扩展名白名单与大小上限同步到运行字段；配置保存后调用。</summary>
+    void ApplyRuntimeConfig()
     {
         apiProvider = Configuration.ApiProvider.Trim().ToLowerInvariant();
         if (apiProvider != "napcat" && apiProvider != "llonebot" && apiProvider != "snowluma")
@@ -258,22 +338,6 @@ public partial class GroupFileManagerModule(
 
         long maxFileSizeMb = Math.Max(0, Configuration.MaxFileSizeMb);
         maxFileSizeBytes = maxFileSizeMb * 1024 * 1024;
-
-        if (Configuration.DebugMode)
-        {
-            logger.LogInformation("[文件管家] 🔧 调试模式已开启，将显示详细日志");
-        }
-        LogDebug("下载目录: " + downloadDirectory);
-        if (Configuration.PermissionMode == "allow_list")
-        {
-            logger.LogInformation("[文件管家] 白名单模式，允许的群: {Groups}", Configuration.EnabledGroups);
-        }
-        if (QChatBridge.FindClient(ChatActivity) == null)
-            logger.LogWarning("[文件管家] 没拿到 QQ 聊天连接：启用 Suran.QChat 或 Alife.Function.QChat 并配好账号后重载角色");
-        else
-            LogDebug("共用 QQ 聊天连接：" + ResolveOneBot().Url);
-        StartProviderCheck();
-        return Task.CompletedTask;
     }
 
     protected override Task OnDestroy()
